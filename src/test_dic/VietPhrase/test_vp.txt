@@ -1,0 +1,10 @@
+彭家族少主=thiếu chủ nhà họ Bành
+彰乐家上下=từ trên xuống dưới nhà họ Chương Nhạc
+彰乐家兄弟=anh em nhà họ Chương Nhạc
+彰乐家公子=công tử nhà họ Chương Nhạc
+彰乐家家主=Chương Nhạc gia gia chủ
+彰乐家老祖=Chương Nhạc gia lão tổ
+彰乐家领地=lãnh địa nhà họ Chương Nhạc
+彰乐=Chương nhạc
+家老祖=gia lão tổ
+家家主=gia gia chủ

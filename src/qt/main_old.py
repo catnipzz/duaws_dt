@@ -1,0 +1,360 @@
+import os
+import re
+
+from translation_rules import apply_grammar_rules
+from reg_title import translate_chapters
+import qt.luat_nhan_old as luat_nhan_old
+
+
+# ---------------------------------------------------------------------------
+# Trie
+# ---------------------------------------------------------------------------
+
+class TrieNode:
+    __slots__ = ("children", "is_end_of_word", "translation", "priority")
+
+    def __init__(self):
+        self.children: dict[str, "TrieNode"] = {}
+        self.is_end_of_word = False
+        self.translation: str | None = None
+        self.priority: int = 0
+
+
+class Dictionary:
+    def __init__(self):
+        self.root = TrieNode()
+        self.phien_am_dict: dict[str, str] = {}
+
+    # ------------------------------------------------------------------
+    # Nạp dữ liệu
+    # ------------------------------------------------------------------
+
+    def insert(self, key: str, value: str, priority: int) -> None:
+        node = self.root
+        for char in key:
+            node = node.children.setdefault(char, TrieNode())
+        if not node.is_end_of_word or priority >= node.priority:
+            node.is_end_of_word = True
+            node.translation = value
+            node.priority = priority
+
+    def load_trie_from_folders(self, root_dir: str, folder_priority: list[str]) -> None:
+        total = len(folder_priority)
+        for idx, folder_name in enumerate(folder_priority):
+            folder_path = os.path.join(root_dir, folder_name)
+            if not os.path.isdir(folder_path):
+                continue
+            current_priority = total - idx
+            print(f"-> Nạp: {folder_name} (ưu tiên: {current_priority})")
+            for file_name in os.listdir(folder_path):
+                if not file_name.endswith(".txt"):
+                    continue
+                file_path = os.path.join(folder_path, file_name)
+                try:
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        for line in f:
+                            line = line.strip()
+                            if line and "=" in line:
+                                key, value = map(str.strip, line.split("=", 1))
+                                self.insert(key, value, current_priority)
+                except Exception as e:
+                    print(f"Lỗi đọc {file_path}: {e}")
+
+    def load_phien_am(self, file_path: str) -> None:
+        if not os.path.exists(file_path):
+            return
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and "=" in line:
+                        key, value = map(str.strip, line.split("=", 1))
+                        self.phien_am_dict[key] = value
+        except Exception as e:
+            print(f"Lỗi đọc phiên âm {file_path}: {e}")
+
+    # ------------------------------------------------------------------
+    # Tiện ích
+    # ------------------------------------------------------------------
+
+    _PUNCT_MAP: dict[str, str] = {
+        "。": ".", "，": ",", "、": ",", "；": ";", "！": "!", "？": "?",
+        "：": ":", "（": "(", "）": ")", "〔": "[", "〕": "]", "【": "[",
+        "】": "]", "｛": "{", "｝": "}", "『": '"', "』": '"', "～": "~",
+        "〖": "[", "〗": "]", "〘": "[", "〙": "]", "〚": "[", "〛": "]",
+        " ": " ", "「": '"', "」": '"',
+    }
+
+    def convert_punctuation(self, text: str) -> str:
+        return text.translate(str.maketrans(self._PUNCT_MAP))
+
+    @staticmethod
+    def _is_chinese(char: str) -> bool:
+        return "\u4e00" <= char <= "\u9fff" or char == "\n"
+
+    def search(self, key: str) -> str | None:
+        node = self.root
+        for char in key:
+            node = node.children.get(char)  # type: ignore[assignment]
+            if node is None:
+                return None
+        return node.translation if node.is_end_of_word else None
+
+    # ------------------------------------------------------------------
+    # Tokenize
+    # ------------------------------------------------------------------
+
+    def tokenize(self, text: str) -> list[str]:
+        output: list[str] = []
+        i = 0
+        length = len(text)
+
+        while i < length:
+            node = self.root
+            last_found = -1
+
+            for j in range(i, length):
+                child = node.children.get(text[j])
+                if child is None:
+                    break
+                node = child
+                if node.is_end_of_word:
+                    last_found = j
+
+            if last_found != -1:
+                output.append(text[i : last_found + 1])
+                i = last_found + 1
+            elif self._is_chinese(text[i]):
+                output.append(text[i])
+                i += 1
+            else:
+                # Gom chuỗi ký tự không phải Hán liền nhau
+                j = i
+                while j < length and not self._is_chinese(text[j]):
+                    j += 1
+                output.append(text[i:j])
+                i = j
+
+        return output
+
+    # ------------------------------------------------------------------
+    # Dịch từng từ (dùng cho biến trong luật nhân và dịch thô)
+    # ------------------------------------------------------------------
+
+    def _word_to_viet(self, word: str) -> str:
+        res = self.search(word)
+        mean = res.split("/")[0].split("|")[0] if res else word
+        return self.phien_am_dict.get(mean, mean)
+
+    def _translate_chunk(self, chunk: str) -> str:
+        """Dịch thô một đoạn chữ Hán chưa khớp luật nhân."""
+        if not chunk.strip():
+            return chunk
+        words = self.tokenize(chunk)
+        words = apply_grammar_rules(words, self.search)
+        translated = [self._word_to_viet(w) for w in words]
+        return self._post_process(" ".join(translated))
+
+    def _translate_sub_variable(self, sub: str) -> str:
+        """Dịch nội dung bắt được bên trong placeholder của luật nhân."""
+        if not sub.strip():
+            return ""
+        sub_clean = self.convert_punctuation(sub)
+        words = self.tokenize(sub_clean)
+        words = apply_grammar_rules(words, self.search)
+        return " ".join(self._word_to_viet(w) for w in words)
+
+    # ------------------------------------------------------------------
+    # Hậu xử lý văn bản
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _post_process(text: str) -> str:
+        t = text.strip()
+        # Dấu câu: xóa khoảng trắng trước
+        t = re.sub(r" +([,.\?!;:\)\]\>}])", r"\1 ", t)
+        t = re.sub(r" +([\"'])", r"\1", t)
+        # Xóa khoảng trắng sau dấu mở
+        t = re.sub(r"([<\[(\"\'{]) +", r" \1", t)
+        # Thu gọn nhiều dấu cách
+        t = re.sub(r" +", " ", t).strip()
+        # Viết hoa đầu câu
+        t = re.sub(
+            r'(^\s*|["\'"".!?\[-]\s*)(\w)',
+            lambda m: m.group(1) + m.group(2).upper(),
+            t,
+        )
+        return t
+
+    # ------------------------------------------------------------------
+    # Áp dụng luật nhân trên một dòng — FIX: theo vị trí, không theo luật
+    # ------------------------------------------------------------------
+
+    def _apply_luat_nhan(self, line: str) -> list[dict]:
+        """
+        Tìm TẤT CẢ match từ mọi luật, sắp xếp theo vị trí xuất hiện trong câu.
+        Luật dài hơn ưu tiên khi chồng lấp. Trả về danh sách token.
+        """
+        # Thu thập mọi match: (start, end, match_obj, template, placeholders)
+        all_matches: list[tuple[int, int, re.Match, str, list[str]]] = []
+        for pattern, template, placeholders in luat_nhan_old.DYNAMIC_LUAT_NHAN:
+            for m in pattern.finditer(line):
+                all_matches.append((m.start(), m.end(), m, template, placeholders))
+
+        if not all_matches:
+            return [{"text": line, "is_translated": False}]
+
+        # Sắp xếp: vị trí bắt đầu tăng dần; nếu trùng vị trí → match dài hơn trước
+        all_matches.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+
+        # Lọc chồng lấp: chỉ giữ match không đè lên match đã chọn trước
+        selected: list[tuple[int, int, re.Match, str, list[str]]] = []
+        last_end = 0
+        for item in all_matches:
+            if item[0] >= last_end:
+                selected.append(item)
+                last_end = item[1]
+
+        # Xây danh sách token từ các match đã chọn
+        tokens: list[dict] = []
+        cursor = 0
+        for start, end, m, template, placeholders in selected:
+            if start > cursor:
+                tokens.append({"text": line[cursor:start], "is_translated": False})
+
+            if m.groups():
+                translated_values = [self._translate_sub_variable(g) for g in m.groups()]
+                param_map = {ph: translated_values[i] for i, ph in enumerate(placeholders) if i < len(translated_values)}
+                max_idx = max(int(p) for p in param_map) if param_map else -1
+                args = [param_map.get(str(i), "") for i in range(max_idx + 1)]
+                viet_phrase = template.format(*args)
+            else:
+                viet_phrase = template
+
+            tokens.append({"text": viet_phrase, "is_translated": True})
+            cursor = end
+
+        if cursor < len(line):
+            tokens.append({"text": line[cursor:], "is_translated": False})
+
+        return tokens
+
+    # ------------------------------------------------------------------
+    # Ghép token thành dòng hoàn chỉnh
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _join_tokens(tokens: list[dict]) -> str:
+        parts: list[str] = []
+        for tok in tokens:
+            if tok["is_translated"]:
+                parts.append(tok["text"].strip())
+            else:
+                parts.append(tok["text"])  # dịch thô sẽ xử lý sau
+        return parts  # trả danh sách thô, ghép ngoài
+
+    # ------------------------------------------------------------------
+    # Dịch toàn bộ văn bản
+    # ------------------------------------------------------------------
+
+    def translate(self, text: str) -> str:
+        text = translate_chapters(text)
+        translated_lines: list[str] = []
+
+        for raw_line in text.splitlines():
+            if not raw_line.strip():
+                translated_lines.append("")
+                continue
+
+            line_norm = self.convert_punctuation(raw_line)
+            tokens = self._apply_luat_nhan(line_norm)
+
+            final_parts: list[str] = []
+            for tok in tokens:
+                if tok["is_translated"]:
+                    final_parts.append(tok["text"].strip())
+                else:
+                    final_parts.append(self._translate_chunk(tok["text"]))
+
+            # Ghép các mảnh lại
+            combined = ""
+            for idx, part in enumerate(final_parts):
+                if not part.strip():
+                    combined += part
+                    continue
+                if idx > 0 and part in {",", ".", "!", "?", ";", ":", '"', "]", ")"}:
+                    combined = combined.rstrip() + part + " "
+                else:
+                    if idx > 0 and combined and not combined.endswith(" "):
+                        combined += " "
+                    combined += part
+
+            combined = re.sub(r"\s+", " ", combined).strip()
+            # Viết hoa đầu dòng
+            combined = re.sub(r"(^\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(), combined)
+            # Viết hoa sau dấu kết câu
+            combined = re.sub(r"([.!?]\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(), combined)
+
+            leading = re.match(r"^\s*", raw_line).group(0)
+            translated_lines.append(leading + combined)
+
+        return "\n".join(translated_lines)
+
+
+# ---------------------------------------------------------------------------
+# Tiện ích tên file
+# ---------------------------------------------------------------------------
+
+def sanitize_filename(filename: str) -> str:
+    filename = filename.replace(":", "-").replace("：", "-")
+    filename = re.sub(r'[\\/*?"<>|《》«»]', "", filename)
+    return re.sub(r"\s+", " ", filename).strip()
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    ROOT_FOLDER = "./src/test_dic"
+    FOLDER_PRIORITY = ["Name", "VietPhrase"]
+    PHIEN_AM_FILE = os.path.join(ROOT_FOLDER, "phien_am.txt")
+    INPUT_FILE_PATH = "./src/text/input/妻欲：公与媳.txt"
+    OUTPUT_DIR = "./src/text/output"
+    LUAT_NHAN_FILE = os.path.join(ROOT_FOLDER, "LuatNhan.txt")
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    dic = Dictionary()
+    print("--- ĐANG NẠP TỪ ĐIỂN ---")
+    dic.load_trie_from_folders(ROOT_FOLDER, FOLDER_PRIORITY)
+    dic.load_phien_am(PHIEN_AM_FILE)
+
+    from qt.luat_nhan_old import load_luat_nhan_file
+    load_luat_nhan_file(LUAT_NHAN_FILE)
+
+    print("-> Hệ thống sẵn sàng!\n")
+
+    if not os.path.exists(INPUT_FILE_PATH):
+        print(f"❌ Không tìm thấy file đầu vào: {INPUT_FILE_PATH}")
+    else:
+        print(f"🚀 Đang xử lý: {INPUT_FILE_PATH} ...")
+        try:
+            base_name = os.path.basename(INPUT_FILE_PATH)
+            filename_raw, ext = os.path.splitext(base_name)
+
+            translated_filename = sanitize_filename(dic.translate(filename_raw))
+            clean_raw = sanitize_filename(filename_raw)
+            output_path = os.path.join(OUTPUT_DIR, f"{translated_filename} [{clean_raw}]{ext}")
+
+            with open(INPUT_FILE_PATH, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            result = dic.translate(content)
+
+            with open(output_path, "w", encoding="utf-8", newline="") as f:
+                f.write(result)
+
+            print(f"🎉 Xong! Bản dịch: {output_path}")
+        except Exception as e:
+            print(f"❌ Lỗi: {e}")
