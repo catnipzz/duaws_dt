@@ -35,9 +35,9 @@ def loc_file_vietphrase(file_goc, file_chu_thuong, file_viet_hoa):
     print(f"Tổng số dòng có viết hoa lọc được: {len(lines_hoa)} -> Lưu tại: {file_viet_hoa}")
 
 # --- GIỮ NGUYÊN CẤU HÌNH ĐƯỜNG DẪN CỦA BẠN ---
-FILE_GOC = './src/test_dic/Name/Names.txt' 
-FILE_CHU_THUONG = './src/test_dic/Name/nghia_chu_thuong.txt'
-FILE_VIET_HOA = './src/test_dic/Name/nghia_viet_hoa.txt'
+FILE_GOC = './src/dict/cleaned_all.txt' 
+FILE_CHU_THUONG = './src/dict/VietPhrase/vp.txt'
+FILE_VIET_HOA = './src/dict/Names/names.txt'
 
 if __name__ == '__main__':
     # Tạo dữ liệu giả lập có cả viết hoa lẫn viết thường để test logic
