@@ -1,0 +1,5 @@
+给{0}口交=khẩu giao cho {0}
+比{0}还{1}=còn {1} hơn {0}
+{0}比{1}高={0} cao hơn {1}
+因为{0}所以{1}=sở dĩ {1} là vì {0}
+知道我为什么这么看好{0}吗=biết tại sao ta coi trọng {0} như vậy không
